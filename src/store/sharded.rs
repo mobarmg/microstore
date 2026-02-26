@@ -1,6 +1,7 @@
 use std::collections::HashMap;
-use std::sync::RwLock;
 use std::time::{Duration, Instant};
+
+use parking_lot::RwLock;
 
 use ahash::AHasher;
 use std::hash::{Hash, Hasher};
@@ -47,7 +48,7 @@ impl ShardedStore {
 
     pub fn cleanup_expired(&self) {
         for shard in &self.shards {
-            let mut map = shard.write().unwrap();
+            let mut map = shard.write();
             map.retain(|_, entry| !entry.is_expired());
         }
     }
@@ -59,7 +60,7 @@ impl ShardedStore {
         for shard in &self.shards {
             loop {
                 let expired_count = {
-                    let map = shard.read().unwrap();
+                    let map = shard.read();
                     if map.is_empty() {
                         break;
                     }
@@ -72,7 +73,7 @@ impl ShardedStore {
                     let count = expired.len();
                     drop(map);
 
-                    let mut map = shard.write().unwrap();
+                    let mut map = shard.write();
                     for key in &expired {
                         if let Some(entry) = map.get(key) {
                             if entry.is_expired() {
@@ -95,13 +96,13 @@ impl ShardedStore {
 impl Store for ShardedStore {
     fn get(&self, key: &str) -> Option<String> {
         let idx = self.shard_index(key);
-        let map = self.shards[idx].read().unwrap();
+        let map = self.shards[idx].read();
         match map.get(key) {
             Some(entry) if !entry.is_expired() => Some(entry.value.as_string()),
             Some(_) => {
                 // Lazy expiration: need write lock
                 drop(map);
-                let mut map = self.shards[idx].write().unwrap();
+                let mut map = self.shards[idx].write();
                 if let Some(entry) = map.get(key) {
                     if entry.is_expired() {
                         map.remove(key);
@@ -119,7 +120,7 @@ impl Store for ShardedStore {
             Ok(n) => Value::Integer(n),
             Err(_) => Value::String(value.to_string()),
         };
-        self.shards[idx].write().unwrap().insert(
+        self.shards[idx].write().insert(
             key.to_string(),
             Entry {
                 value: val,
@@ -134,7 +135,7 @@ impl Store for ShardedStore {
             Ok(n) => Value::Integer(n),
             Err(_) => Value::String(value.to_string()),
         };
-        self.shards[idx].write().unwrap().insert(
+        self.shards[idx].write().insert(
             key.to_string(),
             Entry {
                 value: val,
@@ -145,31 +146,25 @@ impl Store for ShardedStore {
 
     fn del(&self, key: &str) -> bool {
         let idx = self.shard_index(key);
-        self.shards[idx].write().unwrap().remove(key).is_some()
+        self.shards[idx].write().remove(key).is_some()
     }
 
     fn dbsize(&self) -> usize {
         self.shards
             .iter()
-            .map(|s| {
-                s.read()
-                    .unwrap()
-                    .values()
-                    .filter(|e| !e.is_expired())
-                    .count()
-            })
+            .map(|s| s.read().values().filter(|e| !e.is_expired()).count())
             .sum()
     }
 
     fn flushdb(&self) {
         for shard in &self.shards {
-            shard.write().unwrap().clear();
+            shard.write().clear();
         }
     }
 
     fn incr(&self, key: &str, delta: i64) -> Result<i64, String> {
         let idx = self.shard_index(key);
-        let mut map = self.shards[idx].write().unwrap();
+        let mut map = self.shards[idx].write();
 
         match map.get(key) {
             Some(entry) if entry.is_expired() => {
@@ -226,7 +221,7 @@ impl Store for ShardedStore {
 
     fn exists(&self, key: &str) -> bool {
         let idx = self.shard_index(key);
-        let map = self.shards[idx].read().unwrap();
+        let map = self.shards[idx].read();
         match map.get(key) {
             Some(entry) => !entry.is_expired(),
             None => false,
@@ -238,7 +233,7 @@ impl Store for ShardedStore {
         let mut result = Vec::new();
 
         for shard in &self.shards {
-            let map = shard.read().unwrap();
+            let map = shard.read();
             for (key, entry) in map.iter() {
                 if !entry.is_expired() && (match_all || glob_match(pattern, key)) {
                     result.push(key.clone());
@@ -251,7 +246,7 @@ impl Store for ShardedStore {
 
     fn ttl(&self, key: &str) -> i64 {
         let idx = self.shard_index(key);
-        let map = self.shards[idx].read().unwrap();
+        let map = self.shards[idx].read();
         match map.get(key) {
             Some(entry) if entry.is_expired() => -2,
             Some(entry) => match entry.expires_at {
@@ -267,7 +262,7 @@ impl Store for ShardedStore {
 
     fn pttl(&self, key: &str) -> i64 {
         let idx = self.shard_index(key);
-        let map = self.shards[idx].read().unwrap();
+        let map = self.shards[idx].read();
         match map.get(key) {
             Some(entry) if entry.is_expired() => -2,
             Some(entry) => match entry.expires_at {
@@ -283,7 +278,7 @@ impl Store for ShardedStore {
 
     fn expire(&self, key: &str, seconds: u64) -> bool {
         let idx = self.shard_index(key);
-        let mut map = self.shards[idx].write().unwrap();
+        let mut map = self.shards[idx].write();
         match map.get_mut(key) {
             Some(entry) if !entry.is_expired() => {
                 entry.expires_at = Some(Instant::now() + Duration::from_secs(seconds));
@@ -295,7 +290,7 @@ impl Store for ShardedStore {
 
     fn persist(&self, key: &str) -> bool {
         let idx = self.shard_index(key);
-        let mut map = self.shards[idx].write().unwrap();
+        let mut map = self.shards[idx].write();
         match map.get_mut(key) {
             Some(entry) if !entry.is_expired() && entry.expires_at.is_some() => {
                 entry.expires_at = None;

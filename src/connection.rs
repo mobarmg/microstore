@@ -2,66 +2,74 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use bytes::BytesMut;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::net::TcpStream;
 
 use crate::command::handlers::{self, Response, CONNECTED_CLIENTS};
+use crate::command::Command;
 use crate::protocol::{inline, resp};
 use crate::store::Store;
 
-pub async fn handle(mut stream: TcpStream, store: Arc<dyn Store>) {
+pub async fn handle(stream: TcpStream, store: Arc<dyn Store>) {
     CONNECTED_CLIENTS.fetch_add(1, Ordering::Relaxed);
 
-    let mut buf = BytesMut::with_capacity(4096);
+    let (reader, writer) = stream.into_split();
+    let mut reader = reader;
+    let mut writer = BufWriter::new(writer);
+    let mut buf = BytesMut::with_capacity(8192);
+    let mut response_buf = String::with_capacity(4096);
 
     loop {
-        if buf.is_empty() || !has_complete_message(&buf) {
-            let n = match stream.read_buf(&mut buf).await {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(_) => break,
+        // Read more data
+        let n = match reader.read_buf(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if n == 0 {
+            break;
+        }
+
+        // Parse and execute ALL complete commands in buffer (pipelining)
+        let mut should_quit = false;
+        response_buf.clear();
+
+        loop {
+            if buf.is_empty() {
+                break;
+            }
+
+            let parse_result = if buf[0] == b'*' || buf[0] == b'$' {
+                parse_resp_command(&buf)
+            } else {
+                parse_inline_command(&buf)
             };
-            if n == 0 {
+
+            match parse_result {
+                Some((cmd, consumed)) => {
+                    let _ = buf.split_to(consumed);
+                    let response = handlers::execute(&cmd, store.as_ref());
+                    response_buf.push_str(&response.serialize());
+
+                    if matches!(response, Response::Quit) {
+                        should_quit = true;
+                        break;
+                    }
+                }
+                None => break, // Incomplete data, need more reads
+            }
+        }
+
+        if !response_buf.is_empty() {
+            if writer.write_all(response_buf.as_bytes()).await.is_err() {
+                break;
+            }
+            if writer.flush().await.is_err() {
                 break;
             }
         }
 
-        let (cmd, consumed) = if !buf.is_empty() && (buf[0] == b'*' || buf[0] == b'$') {
-            // RESP protocol
-            match resp::parse(&buf) {
-                Ok((value, consumed)) => {
-                    let cmd = resp::resp_to_command(&value);
-                    (cmd, consumed)
-                }
-                Err(resp::ParseError::Incomplete) => continue,
-                Err(resp::ParseError::Invalid(msg)) => {
-                    let err = format!("-ERR {}\r\n", msg);
-                    let _ = stream.write_all(err.as_bytes()).await;
-                    break;
-                }
-            }
-        } else {
-            // Inline protocol — find newline
-            match buf.iter().position(|&b| b == b'\n') {
-                Some(pos) => {
-                    let line = String::from_utf8_lossy(&buf[..pos]).to_string();
-                    let cmd = inline::parse(&line);
-                    (cmd, pos + 1)
-                }
-                None => continue,
-            }
-        };
-
-        let _ = buf.split_to(consumed);
-
-        let response = handlers::execute(&cmd, store.as_ref());
-        let serialized = response.serialize();
-
-        if stream.write_all(serialized.as_bytes()).await.is_err() {
-            break;
-        }
-
-        if matches!(response, Response::Quit) {
+        if should_quit {
             break;
         }
     }
@@ -69,14 +77,20 @@ pub async fn handle(mut stream: TcpStream, store: Arc<dyn Store>) {
     CONNECTED_CLIENTS.fetch_sub(1, Ordering::Relaxed);
 }
 
-fn has_complete_message(buf: &BytesMut) -> bool {
-    if buf.is_empty() {
-        return false;
+fn parse_resp_command(buf: &BytesMut) -> Option<(Command, usize)> {
+    match resp::parse(buf) {
+        Ok((value, consumed)) => {
+            let cmd = resp::resp_to_command(&value);
+            Some((cmd, consumed))
+        }
+        Err(_) => None,
     }
+}
 
-    if buf[0] == b'*' || buf[0] == b'$' {
-        resp::parse(buf).is_ok()
-    } else {
-        buf.contains(&b'\n')
-    }
+fn parse_inline_command(buf: &BytesMut) -> Option<(Command, usize)> {
+    buf.iter().position(|&b| b == b'\n').map(|pos| {
+        let line = String::from_utf8_lossy(&buf[..pos]).to_string();
+        let cmd = inline::parse(&line);
+        (cmd, pos + 1)
+    })
 }
