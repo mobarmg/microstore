@@ -37,4 +37,12 @@ impl Store for SimpleStore {
     fn del(&self, key: &str) -> bool {
         self.data.lock().unwrap().remove(key).is_some()
     }
+
+    fn dbsize(&self) -> usize {
+        self.data.lock().unwrap().len()
+    }
+
+    fn flushdb(&self) {
+        self.data.lock().unwrap().clear();
+    }
 }

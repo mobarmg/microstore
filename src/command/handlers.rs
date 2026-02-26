@@ -38,6 +38,11 @@ pub fn execute(cmd: &Command, store: &dyn Store) -> Response {
             let deleted = store.del(key);
             Response::Integer(if deleted { 1 } else { 0 })
         }
+        Command::DbSize => Response::Integer(store.dbsize() as i64),
+        Command::FlushDb => {
+            store.flushdb();
+            Response::Ok
+        }
         Command::Quit => Response::Quit,
         Command::Unknown(cmd) => Response::Error(format!("unknown command '{}'", cmd)),
     }

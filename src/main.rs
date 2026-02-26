@@ -2,7 +2,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 
 use microstore::connection;
-use microstore::store::simple::SimpleStore;
+use microstore::store::sharded::ShardedStore;
 use microstore::store::Store;
 
 #[tokio::main]
@@ -17,7 +17,7 @@ async fn main() {
 
     println!("microstore listening on {}", addr);
 
-    let store: Arc<dyn Store> = Arc::new(SimpleStore::new());
+    let store: Arc<dyn Store> = Arc::new(ShardedStore::new());
 
     loop {
         let (stream, _) = listener.accept().await.expect("failed to accept");
