@@ -133,6 +133,8 @@ pub fn serialize(value: &RespValue) -> Vec<u8> {
     }
 }
 
+use std::time::Duration;
+
 use crate::command::Command;
 
 pub fn resp_to_command(value: &RespValue) -> Command {
@@ -166,10 +168,14 @@ pub fn resp_to_command(value: &RespValue) -> Command {
             None => Command::Unknown("GET".to_string()),
         },
         "SET" => match (get_str(1), get_str(2)) {
-            (Some(key), Some(value)) => Command::Set {
-                key: key.to_string(),
-                value: value.to_string(),
-            },
+            (Some(key), Some(value)) => {
+                let expiry = parse_set_expiry_resp(&parts[3..]);
+                Command::Set {
+                    key: key.to_string(),
+                    value: value.to_string(),
+                    expiry,
+                }
+            }
             _ => Command::Unknown("SET".to_string()),
         },
         "DEL" => match get_str(1) {
@@ -182,8 +188,122 @@ pub fn resp_to_command(value: &RespValue) -> Command {
         "FLUSHDB" => Command::FlushDb,
         "COMMAND" => Command::CommandCmd,
         "INFO" => Command::Info,
+        "INCR" => match get_str(1) {
+            Some(key) => Command::Incr {
+                key: key.to_string(),
+            },
+            None => Command::Unknown("INCR".to_string()),
+        },
+        "DECR" => match get_str(1) {
+            Some(key) => Command::Decr {
+                key: key.to_string(),
+            },
+            None => Command::Unknown("DECR".to_string()),
+        },
+        "INCRBY" => match (get_str(1), get_str(2)) {
+            (Some(key), Some(delta)) => match delta.parse::<i64>() {
+                Ok(d) => Command::IncrBy {
+                    key: key.to_string(),
+                    delta: d,
+                },
+                Err(_) => Command::Unknown("INCRBY".to_string()),
+            },
+            _ => Command::Unknown("INCRBY".to_string()),
+        },
+        "DECRBY" => match (get_str(1), get_str(2)) {
+            (Some(key), Some(delta)) => match delta.parse::<i64>() {
+                Ok(d) => Command::DecrBy {
+                    key: key.to_string(),
+                    delta: d,
+                },
+                Err(_) => Command::Unknown("DECRBY".to_string()),
+            },
+            _ => Command::Unknown("DECRBY".to_string()),
+        },
+        "MGET" => {
+            let keys: Vec<String> = (1..parts.len())
+                .filter_map(|i| get_str(i).map(|s| s.to_string()))
+                .collect();
+            if keys.is_empty() {
+                Command::Unknown("MGET".to_string())
+            } else {
+                Command::Mget { keys }
+            }
+        }
+        "MSET" => {
+            let mut pairs = Vec::new();
+            let mut i = 1;
+            while i + 1 < parts.len() {
+                if let (Some(k), Some(v)) = (get_str(i), get_str(i + 1)) {
+                    pairs.push((k.to_string(), v.to_string()));
+                }
+                i += 2;
+            }
+            if pairs.is_empty() {
+                Command::Unknown("MSET".to_string())
+            } else {
+                Command::Mset { pairs }
+            }
+        }
+        "EXISTS" => match get_str(1) {
+            Some(key) => Command::Exists {
+                key: key.to_string(),
+            },
+            None => Command::Unknown("EXISTS".to_string()),
+        },
+        "KEYS" => {
+            let pattern = get_str(1).unwrap_or("*").to_string();
+            Command::Keys { pattern }
+        }
+        "TTL" => match get_str(1) {
+            Some(key) => Command::Ttl {
+                key: key.to_string(),
+            },
+            None => Command::Unknown("TTL".to_string()),
+        },
+        "PTTL" => match get_str(1) {
+            Some(key) => Command::Pttl {
+                key: key.to_string(),
+            },
+            None => Command::Unknown("PTTL".to_string()),
+        },
+        "EXPIRE" => match (get_str(1), get_str(2)) {
+            (Some(key), Some(secs)) => match secs.parse::<u64>() {
+                Ok(s) => Command::Expire {
+                    key: key.to_string(),
+                    seconds: s,
+                },
+                Err(_) => Command::Unknown("EXPIRE".to_string()),
+            },
+            _ => Command::Unknown("EXPIRE".to_string()),
+        },
+        "PERSIST" => match get_str(1) {
+            Some(key) => Command::Persist {
+                key: key.to_string(),
+            },
+            None => Command::Unknown("PERSIST".to_string()),
+        },
         "QUIT" => Command::Quit,
         other => Command::Unknown(other.to_string()),
+    }
+}
+
+fn parse_set_expiry_resp(args: &[RespValue]) -> Option<Duration> {
+    if args.len() < 2 {
+        return None;
+    }
+    let flag = match &args[0] {
+        RespValue::BulkString(s) => s.to_uppercase(),
+        _ => return None,
+    };
+    let val = match &args[1] {
+        RespValue::BulkString(s) => s.parse::<u64>().ok()?,
+        _ => return None,
+    };
+    match flag.as_str() {
+        "EX" => Some(Duration::from_secs(val)),
+        "PX" => Some(Duration::from_millis(val)),
+        _ => None,
     }
 }
 

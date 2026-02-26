@@ -25,6 +25,7 @@ pub enum Response {
     Value(String),
     Integer(i64),
     Error(String),
+    Array(Vec<Response>),
     Quit,
 }
 
@@ -35,8 +36,15 @@ impl Response {
             Response::Nil => "$-1\r\n".to_string(),
             Response::Value(v) => format!("${}\r\n{}\r\n", v.len(), v),
             Response::Integer(n) => format!(":{}\r\n", n),
-            Response::Error(msg) => format!("-ERR {}\r\n", msg),
+            Response::Error(msg) => format!("-{}\r\n", msg),
             Response::Quit => "+OK\r\n".to_string(),
+            Response::Array(items) => {
+                let mut out = format!("*{}\r\n", items.len());
+                for item in items {
+                    out.push_str(&item.serialize());
+                }
+                out
+            }
         }
     }
 }
@@ -48,8 +56,11 @@ pub fn execute(cmd: &Command, store: &dyn Store) -> Response {
             Some(v) => Response::Value(v),
             None => Response::Nil,
         },
-        Command::Set { key, value } => {
-            store.set(key, value);
+        Command::Set { key, value, expiry } => {
+            match expiry {
+                Some(ttl) => store.set_with_expiry(key, value, *ttl),
+                None => store.set(key, value),
+            }
             Response::Ok
         }
         Command::Del { key } => {
@@ -71,7 +82,50 @@ pub fn execute(cmd: &Command, store: &dyn Store) -> Response {
             );
             Response::Value(info)
         }
+        Command::Incr { key } => match store.incr(key, 1) {
+            Ok(n) => Response::Integer(n),
+            Err(e) => Response::Error(e),
+        },
+        Command::Decr { key } => match store.incr(key, -1) {
+            Ok(n) => Response::Integer(n),
+            Err(e) => Response::Error(e),
+        },
+        Command::IncrBy { key, delta } => match store.incr(key, *delta) {
+            Ok(n) => Response::Integer(n),
+            Err(e) => Response::Error(e),
+        },
+        Command::DecrBy { key, delta } => match store.incr(key, -*delta) {
+            Ok(n) => Response::Integer(n),
+            Err(e) => Response::Error(e),
+        },
+        Command::Mget { keys } => {
+            let values = store.mget(keys);
+            let responses: Vec<Response> = values
+                .into_iter()
+                .map(|v| match v {
+                    Some(s) => Response::Value(s),
+                    None => Response::Nil,
+                })
+                .collect();
+            Response::Array(responses)
+        }
+        Command::Mset { pairs } => {
+            store.mset(pairs);
+            Response::Ok
+        }
+        Command::Exists { key } => Response::Integer(if store.exists(key) { 1 } else { 0 }),
+        Command::Keys { pattern } => {
+            let keys = store.keys(pattern);
+            let responses: Vec<Response> = keys.into_iter().map(Response::Value).collect();
+            Response::Array(responses)
+        }
+        Command::Ttl { key } => Response::Integer(store.ttl(key)),
+        Command::Pttl { key } => Response::Integer(store.pttl(key)),
+        Command::Expire { key, seconds } => {
+            Response::Integer(if store.expire(key, *seconds) { 1 } else { 0 })
+        }
+        Command::Persist { key } => Response::Integer(if store.persist(key) { 1 } else { 0 }),
         Command::Quit => Response::Quit,
-        Command::Unknown(cmd) => Response::Error(format!("unknown command '{}'", cmd)),
+        Command::Unknown(cmd) => Response::Error(format!("ERR unknown command '{}'", cmd)),
     }
 }

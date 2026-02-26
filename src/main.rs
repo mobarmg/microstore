@@ -35,7 +35,9 @@ async fn main() {
 
     println!("microstore listening on {}", addr);
 
-    let store: Arc<dyn Store> = Arc::new(ShardedStore::new());
+    let sharded = Arc::new(ShardedStore::new());
+    microstore::expiry::spawn_expiry_task(Arc::clone(&sharded));
+    let store: Arc<dyn Store> = sharded;
 
     loop {
         let (stream, _) = listener.accept().await.expect("failed to accept");
