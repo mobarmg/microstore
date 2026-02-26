@@ -9,6 +9,8 @@ bytes = "1"
 ahash = "0.8"
 rand = "0.9"
 parking_lot = "0.12"
+socket2 = { version = "0.5", features = ["all"] }
+num_cpus = "1"
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
