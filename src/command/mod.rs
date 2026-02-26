@@ -8,6 +8,8 @@ pub enum Command {
     Del { key: String },
     DbSize,
     FlushDb,
+    CommandCmd,
+    Info,
     Quit,
     Unknown(String),
 }

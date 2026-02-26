@@ -33,6 +33,8 @@ pub fn parse(line: &str) -> Command {
         }
         "DBSIZE" => Command::DbSize,
         "FLUSHDB" => Command::FlushDb,
+        "COMMAND" => Command::CommandCmd,
+        "INFO" => Command::Info,
         "QUIT" => Command::Quit,
         other => Command::Unknown(other.to_string()),
     }
