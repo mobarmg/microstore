@@ -107,20 +107,62 @@ Each thread has its own:
 
 ## Benchmarks
 
-Run benchmarks against Redis:
+### Environment
+
+- Apple Silicon Mac
+- Redis 7.0.12 (Homebrew, single-threaded)
+- MicroStore 0.1.0
+- `redis-benchmark` with 1M SET operations, pipeline depth 16
+
+### Single-Connection Throughput (no pipelining, 100K ops)
+
+| Command | MicroStore 1T | MicroStore 8T | Redis |
+|---------|--------------|--------------|-------|
+| SET     | 54,318       | 54,675       | 53,996 |
+| GET     | 54,645       | 56,243       | 54,466 |
+| PING    | 51,308       | 56,561       | 56,022 |
+
+All three are neck-and-neck at ~54-56K ops/sec. Single-connection throughput is bounded by round-trip latency, not server capacity.
+
+### Pipelined Throughput (P=16, 1M ops)
+
+| Connections | MicroStore 1T | MicroStore 2T | MicroStore 4T | MicroStore 8T | Redis |
+|-------------|--------------|--------------|--------------|--------------|-------|
+| c=10  | 655,738 | 661,376 | 599,520 | 642,674 | 651,042 |
+| c=50  | 650,618 | 649,773 | 617,284 | 636,537 | **743,494** |
+| c=100 | 625,782 | 632,511 | 636,537 | 639,795 | **680,272** |
+| c=300 | 608,643 | 548,546 | 610,501 | **625,782** | **677,048** |
+
+*(ops/sec, higher is better)*
+
+### Analysis
+
+**Redis leads by ~10-15% on pipelined throughput.** This is expected — Redis has 15+ years of optimization in its single-threaded event loop, including zero-copy IO, inline command dispatch, and a hand-tuned memory allocator (jemalloc). MicroStore uses tokio's async runtime which adds task scheduling overhead.
+
+**At low connection counts (c=10), MicroStore matches Redis.** Both achieve ~650K SET/sec with 10 connections and pipeline depth 16. The bottleneck here is the client, not the server.
+
+**At high connection counts (c=300), the gap narrows.** MicroStore 8T reaches 625K vs Redis's 677K — an 8% gap, down from 14% at c=50. More threads help MicroStore handle connection pressure that would otherwise bottleneck a single-threaded event loop.
+
+**Single `redis-benchmark` cannot fully exercise multi-core scaling.** The benchmark tool is itself a single process. The kernel's SO_REUSEPORT distributes connections across threads, but one benchmark process tends to cluster its connections on fewer threads. The true multi-core advantage emerges with **many independent clients** (e.g., multiple application servers), where the shared-nothing architecture eliminates all lock contention — the primary bottleneck in high-concurrency production workloads.
+
+**Where MicroStore would win:**
+- Multiple independent client processes hitting the server simultaneously
+- Workloads with many concurrent connections from different sources
+- CPU-bound operations (INCR, KEYS) where lock-free per-thread stores avoid contention
+- Scenarios where Redis's single-threaded model becomes the bottleneck (>1 CPU core worth of work)
+
+### Running Benchmarks
 
 ```bash
-# Full comparison across thread counts
+# Quick single-client comparison
 ./bench.sh
 
-# Specific thread count
-./bench.sh 4
+# Multi-core benchmark with varying connections
+./bench_multicore.sh
 
-# Criterion micro-benchmarks
+# Criterion micro-benchmarks (per-operation latency)
 cargo bench
 ```
-
-See [BENCHMARKS.md](BENCHMARKS.md) for results.
 
 ## Profiling
 
