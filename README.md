@@ -8,6 +8,7 @@ A Redis-like in-memory key-value store built in Rust, designed to outperform Red
 - **Inline protocol** — also supports simple text commands via `nc`/`telnet`
 - **Auto-detect protocol** — inspects first byte to choose RESP vs inline
 - **Thread-per-core architecture** — N independent acceptors via `SO_REUSEPORT`
+- **Shared store mode** — optional `--shared` flag for cross-thread key visibility
 - **Sharded storage** — 64 shards with `parking_lot::RwLock` for minimal contention
 - **Pipelining** — parses all buffered commands before responding
 - **Key expiration** — lazy (on access) + active (background sampling) cleanup
@@ -44,6 +45,7 @@ A Redis-like in-memory key-value store built in Rust, designed to outperform Red
 ```bash
 cargo build --release
 ./target/release/microstore --port 6380 --threads 8
+./target/release/microstore --shared   # shared store across all threads
 ```
 
 ### CLI Arguments
@@ -52,6 +54,7 @@ cargo build --release
 |----------|---------|-------------|
 | `--port` | 6380 | TCP port to listen on |
 | `--threads` | num CPUs | Number of acceptor threads |
+| `--shared` | off | Share a single store across all threads |
 
 ## Usage
 
@@ -92,11 +95,12 @@ echo "GET foo" | nc localhost 6380
 Each thread has its own:
 - `TcpListener` (kernel load-balances via SO_REUSEPORT)
 - Single-threaded Tokio runtime
-- Independent `ShardedStore` (64 shards, each with `parking_lot::RwLock`)
+- `ShardedStore` — per-thread by default, or a single shared instance with `--shared`
 
 ### Trade-offs
 
-- **Shared-nothing**: Each thread has its own store. Keys are not shared across threads — a SET on thread 0 is invisible to thread 1. This matches Dragonfly's approach and maximizes throughput.
+- **Default (per-thread stores)**: Each thread has its own store. Keys are not shared across threads — a SET on thread 0 is invisible to thread 1. This matches Dragonfly's approach and maximizes throughput.
+- **Shared mode (`--shared`)**: All threads share a single `ShardedStore` via `Arc`. Every client sees the same data regardless of which thread handles the connection. Trades some throughput (cross-thread lock contention) for full correctness.
 - **No persistence**: All data is in-memory only.
 - **Single-key commands only**: No multi-key transactions across shards.
 
@@ -194,7 +198,7 @@ cargo bench         # Criterion benchmarks
 
 ## Known Limitations
 
-- Shared-nothing architecture means keys are per-thread (not globally visible)
+- Default mode uses per-thread stores (keys not globally visible); use `--shared` for full visibility
 - No persistence (RDB/AOF)
 - No replication
 - No Lua scripting
@@ -205,7 +209,6 @@ cargo bench         # Criterion benchmarks
 
 ## Future Improvements
 
-- Global shared store option (for correctness over throughput)
 - RDB snapshot persistence
 - Pub/sub support
 - List/Set/Hash data types
